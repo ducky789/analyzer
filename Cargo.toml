@@ -7,3 +7,7 @@ edition = "2024"
 owo-colors = "4"
 terminal_size = "=0.4.3"
 walkdir = "=2.5.0"
+
+[[bin]]
+name = "analyzer"
+path = "src/main.rs"
