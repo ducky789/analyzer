@@ -172,10 +172,10 @@ fn main() {
         print!(" {}", lang.name.white());
         let pad = 15usize.saturating_sub(lang.name.len());
         print!("{}", " ".repeat(pad));
-        print!("{}", format!("{:>6.1}%", percent).bright_black());
+        print!("{}", format!("{:>6.1}%", percent).bold());
         println!(
             "  {}",
-            format!("({} lines)", lang.lines).bright_black().dimmed()
+            format!("({} lines)", lang.lines)
         );
     }
 
