@@ -78,6 +78,18 @@ fn should_ignore(path: &Path) -> bool {
     ignore_dirs.iter().any(|&dir| path_str.contains(dir))
 }
 
+fn format_thousands(n: usize) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     let target_dir = if args.len() > 1 { &args[1] } else { "." };
@@ -175,13 +187,27 @@ fn main() {
         print!("{}", format!("{:>6.1}%", percent).bold());
         println!(
             "  {}",
-            format!("({} lines)", lang.lines)
+            format!("({} lines)", format_thousands(lang.lines))
         );
     }
 
     let total_lines: usize = langs.iter().map(|l| l.lines).sum();
     println!(
         "\n{}",
-        format!("Total: {} lines", total_lines).bright_green()
+        format!("Total: {} lines", format_thousands(total_lines)).bright_green()
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_thousands;
+
+    #[test]
+    fn formats_with_commas() {
+        assert_eq!(format_thousands(0), "0");
+        assert_eq!(format_thousands(999), "999");
+        assert_eq!(format_thousands(1000), "1,000");
+        assert_eq!(format_thousands(190265), "190,265");
+        assert_eq!(format_thousands(1234567), "1,234,567");
+    }
 }
