@@ -1,14 +1,18 @@
+mod colors;
+
 use owo_colors::OwoColorize;
-use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::Path;
+use std::process::{Command, exit};
 use terminal_size::{Width, terminal_size};
-use walkdir::WalkDir;
+
+/// Fallback color for languages that have no color in Linguist.
+const DEFAULT_COLOR: (u8, u8, u8) = (204, 204, 204);
 
 #[derive(Debug, Clone)]
 struct Lang {
-    name: &'static str,
+    name: String,
     color: (u8, u8, u8),
     bytes: usize,
     lines: usize,
@@ -23,59 +27,62 @@ impl Lang {
     }
 }
 
-fn get_language_info(ext: &str) -> Option<(&'static str, (u8, u8, u8))> {
-    match ext {
-        "rs" => Some(("Rust", (222, 165, 132))),
-        "py" => Some(("Python", (53, 114, 165))),
-        "js" => Some(("JavaScript", (241, 224, 90))),
-        "ts" => Some(("TypeScript", (49, 120, 198))),
-        "tsx" => Some(("TypeScript", (49, 120, 198))),
-        "jsx" => Some(("JavaScript", (241, 224, 90))),
-        "html" => Some(("HTML", (227, 76, 38))),
-        "css" => Some(("CSS", (86, 61, 124))),
-        "go" => Some(("Go", (0, 173, 216))),
-        "java" => Some(("Java", (176, 114, 25))),
-        "cpp" | "cc" | "cxx" => Some(("C++", (243, 75, 125))),
-        "c" => Some(("C", (85, 85, 85))),
-        "h" | "hpp" => Some(("C/C++ Header", (85, 85, 85))),
-        "rb" => Some(("Ruby", (204, 52, 45))),
-        "php" => Some(("PHP", (79, 93, 149))),
-        "swift" => Some(("Swift", (240, 81, 56))),
-        "kt" | "kts" => Some(("Kotlin", (167, 139, 250))),
-        "sh" | "bash" => Some(("Shell", (137, 224, 81))),
-        "vue" => Some(("Vue", (65, 184, 131))),
-        "svelte" => Some(("Svelte", (255, 62, 0))),
-        // "sql" => Some(("SQL", (228, 77, 38))),
-        // GitHub無視ファイル（toml, json, md, yaml, xmlなど）は除外
-        _ => None,
+/// Count lines the same way as `str::lines`, but without requiring UTF-8.
+fn count_lines(content: &[u8]) -> usize {
+    if content.is_empty() {
+        return 0;
     }
+    let newlines = content.iter().filter(|&&b| b == b'\n').count();
+    newlines + usize::from(content.last() != Some(&b'\n'))
 }
 
-fn count_bytes(path: &Path) -> std::io::Result<usize> {
-    let content = fs::read(path)?;
-    Ok(content.len())
-}
+/// Run GitHub Linguist on a git repository and return its per-language breakdown.
+///
+/// The executable is taken from `ANALYZER_LINGUIST`, falling back to `github-linguist` on PATH.
+fn run_linguist(target_dir: &str) -> Result<Vec<Lang>, String> {
+    let linguist = env::var("ANALYZER_LINGUIST").unwrap_or_else(|_| "github-linguist".into());
+    let output = Command::new(&linguist)
+        .args(["--breakdown", "--json", target_dir])
+        .output()
+        .map_err(|e| format!("failed to run `{linguist}`: {e} (is github-linguist installed?)"))?;
 
-fn count_lines(path: &Path) -> std::io::Result<usize> {
-    let content = fs::read_to_string(path)?;
-    Ok(content.lines().count())
-}
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let first = stderr.lines().next().unwrap_or("").trim();
+        return Err(format!(
+            "github-linguist failed (the target must be the root of a git repository with at least one commit): {first}"
+        ));
+    }
 
-fn should_ignore(path: &Path) -> bool {
-    let path_str = path.to_string_lossy();
-    let ignore_dirs = [
-        "node_modules",
-        "target",
-        "dist",
-        "build",
-        ".git",
-        "vendor",
-        "__pycache__",
-        ".venv",
-        "venv",
-    ];
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .map_err(|e| format!("failed to parse github-linguist output: {e}"))?;
+    let obj = json
+        .as_object()
+        .ok_or("unexpected github-linguist output")?;
 
-    ignore_dirs.iter().any(|&dir| path_str.contains(dir))
+    let root = Path::new(target_dir);
+    let mut langs = Vec::with_capacity(obj.len());
+    for (name, info) in obj {
+        let bytes = info["size"].as_u64().unwrap_or(0) as usize;
+        let lines = info["files"]
+            .as_array()
+            .map(|files| {
+                files
+                    .iter()
+                    .filter_map(|f| f.as_str())
+                    .filter_map(|f| fs::read(root.join(f)).ok())
+                    .map(|c| count_lines(&c))
+                    .sum()
+            })
+            .unwrap_or(0);
+        langs.push(Lang {
+            color: colors::language_color(name).unwrap_or(DEFAULT_COLOR),
+            name: name.clone(),
+            bytes,
+            lines,
+        });
+    }
+    Ok(langs)
 }
 
 fn format_thousands(n: usize) -> String {
@@ -96,49 +103,21 @@ fn main() {
 
     println!("\nAnalyzing project: {}\n", target_dir.bright_cyan());
 
-    let mut lang_stats: HashMap<&'static str, Lang> = HashMap::new();
-
-    for entry in WalkDir::new(target_dir)
-        .follow_links(false)
-        .into_iter()
-        .filter_map(|e| e.ok())
-    {
-        let path = entry.path();
-
-        if should_ignore(path) {
-            continue;
+    let mut langs = match run_linguist(target_dir) {
+        Ok(langs) => langs,
+        Err(e) => {
+            eprintln!("{} {e}", "error:".red().bold());
+            exit(1);
         }
+    };
 
-        if path.is_file() {
-            if let Some(ext) = path.extension() {
-                if let Some(ext_str) = ext.to_str() {
-                    if let Some((lang_name, color)) = get_language_info(ext_str) {
-                        if let Ok(bytes) = count_bytes(path) {
-                            if let Ok(lines) = count_lines(path) {
-                                let lang = lang_stats.entry(lang_name).or_insert(Lang {
-                                    name: lang_name,
-                                    color,
-                                    bytes: 0,
-                                    lines: 0,
-                                });
-                                lang.bytes += bytes;
-                                lang.lines += lines;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if lang_stats.is_empty() {
+    if langs.is_empty() {
         println!("⚠️  No supported language files found in this directory.");
         return;
     }
 
     // ソート: バイト数の多い順
-    let mut langs: Vec<Lang> = lang_stats.values().cloned().collect();
-    langs.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    langs.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.name.cmp(&b.name)));
 
     let total_bytes: usize = langs.iter().map(|l| l.bytes).sum();
 
@@ -200,7 +179,16 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::format_thousands;
+    use super::{count_lines, format_thousands};
+
+    #[test]
+    fn counts_lines_like_str_lines() {
+        assert_eq!(count_lines(b""), 0);
+        assert_eq!(count_lines(b"a"), 1);
+        assert_eq!(count_lines(b"a\n"), 1);
+        assert_eq!(count_lines(b"a\nb"), 2);
+        assert_eq!(count_lines(b"\n\n"), 2);
+    }
 
     #[test]
     fn formats_with_commas() {

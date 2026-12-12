@@ -1,4 +1,9 @@
-{ lib, rustPlatform }:
+{
+  lib,
+  rustPlatform,
+  makeWrapper,
+  github-linguist,
+}:
 
 let
   manifest = (lib.importTOML ./Cargo.toml).package;
@@ -17,6 +22,13 @@ rustPlatform.buildRustPackage {
   };
 
   cargoLock.lockFile = ./Cargo.lock;
+
+  nativeBuildInputs = [ makeWrapper ];
+
+  postInstall = ''
+    wrapProgram $out/bin/analyzer \
+      --set-default ANALYZER_LINGUIST ${lib.getExe' github-linguist "github-linguist"}
+  '';
 
   meta = {
     description = "Show language percentages and lines of code for a project";

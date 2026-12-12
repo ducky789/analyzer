@@ -57,6 +57,7 @@
             rustc
             rustfmt
             clippy
+            github-linguist
           ];
         };
       });
